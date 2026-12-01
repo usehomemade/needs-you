@@ -3,10 +3,10 @@ id: TASK-74
 title: >-
   Voicemails: select several and act on them; list and detail toolbars look like
   duplicates
-status: In Progress
+status: In Review
 assignee: []
 created_date: '2026-12-01T12:41:23Z'
-updated_date: '2026-12-01T12:48:49Z'
+updated_date: '2026-12-01T14:12:49Z'
 labels:
   - bug
   - feature
@@ -32,4 +32,6 @@ Branch feat/task-74-voicemail-multiselect (not pushed).
 - Conversations: same multi-select, Delete with Undo, Copy N Transcripts; the live conversation is never deleted.
 - Logic in NeedsYouShared/ListSelection.swift, tested in ListSelectionTests (swift test: 210 pass).
 - Checked in the app (ui-demo, read-only data): one selected, three selected, the All Voicemails menu, toolbar delete moving to the next row. Right-click menu and Undo not driven in the app (needs physical input).
+
+Released in v1.7.0 (commit 83534c8). Owner tested Cmd-click select, delete and Cmd-Z undo on the local build. Notarized release installed.
 <!-- SECTION:NOTES:END -->
