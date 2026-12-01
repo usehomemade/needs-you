@@ -40,9 +40,11 @@ final class Nav: ObservableObject {
     }
 
     @Published var section: Section? = .conversations
-    @Published var conversation: String?
-    @Published var voicemail: String?
+    /// The selected rows: several with Command- or Shift-click (TASK-74).
+    @Published var conversations: Set<String> = []
+    @Published var voicemails: Set<String> = []
     @Published var chat: String?
+    @Published var search = ""
 
     /// Captured from the scene so AppKit callbacks (Dock click, Dock menu) can open windows.
     static var openWindowAction: OpenWindowAction?
@@ -55,8 +57,8 @@ final class Nav: ObservableObject {
 
     func show(_ section: Section, conversation: String? = nil, voicemail: String? = nil) {
         self.section = section
-        if let conversation { self.conversation = conversation }
-        if let voicemail { self.voicemail = voicemail }
+        if let conversation { self.conversations = [conversation] }
+        if let voicemail { self.voicemails = [voicemail] }
         Self.open("main")
     }
 

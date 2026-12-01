@@ -73,9 +73,9 @@ struct MainView: View {
     @ObservedObject private var nav = Nav.shared
     @ObservedObject private var dnd = DoNotDisturb.shared
     @Environment(\.openWindow) private var openWindow
-    @State private var search = ""
 
     var body: some View {
+        let search = nav.search
         NavigationSplitView {
             Sidebar()
                 .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 300)
@@ -92,11 +92,7 @@ struct MainView: View {
         } detail: {
             switch nav.section ?? .conversations {
             case .voicemails:
-                if let v = dnd.voicemails.first(where: { $0.id == nav.voicemail }) {
-                    VoicemailDetail(voicemail: v)
-                } else {
-                    ContentUnavailableView("No Voicemail Selected", systemImage: "recordingtape")
-                }
+                VoicemailPane()
             case .chats:
                 if let id = nav.chat, id.hasPrefix("app:"), let app = Router.installedApps().first(where: { "app:" + $0.bundle == id }) {
                     ChatAppDetail(app: app)
@@ -106,14 +102,10 @@ struct MainView: View {
                     ContentUnavailableView("No Chat Selected", systemImage: "terminal")
                 }
             default:
-                if let c = conductor.current?.id == nav.conversation ? conductor.current : conductor.history.first(where: { $0.id == nav.conversation }) {
-                    ConversationDetail(convo: c)
-                } else {
-                    ContentUnavailableView("No Conversation Selected", systemImage: "bubble.left.and.text.bubble.right")
-                }
+                ConversationPane()
             }
         }
-        .searchable(text: $search, placement: .toolbar, prompt: searchPrompt)
+        .searchable(text: $nav.search, placement: .toolbar, prompt: searchPrompt)
         .toolbar {
             ToolbarItem(placement: .primaryAction) { UpdateButton().buttonStyle(.borderedProminent) }
         }
@@ -409,15 +401,38 @@ struct ChatDetail: View {
 
 // MARK: Conversations
 
+/// Deleting conversations, with Undo (TASK-74). The live one is never deleted.
+@MainActor
+enum ConversationCommands {
+    static func delete(_ ids: Set<String>, undo: UndoManager?) {
+        let order = ConversationList.visibleOrder()
+        let gone = Conductor.shared.deleteHistory(ids: ids)
+        guard !gone.isEmpty else { return }
+        let removed = Set(gone.map(\.id))
+        Nav.shared.conversations = ListSelection.afterRemoving(removed, from: Nav.shared.conversations, in: order)
+        undo?.registerUndo(withTarget: Conductor.shared) { _ in MainActor.assumeIsolated { restore(gone, undo: undo) } }
+        undo?.setActionName(ListSelection.title("Delete", gone.count, "Conversation"))
+    }
+
+    private static func restore(_ list: [Conversation], undo: UndoManager?) {
+        Conductor.shared.restoreHistory(list)
+        let ids = Set(list.map(\.id))
+        Nav.shared.conversations = ids
+        undo?.registerUndo(withTarget: Conductor.shared) { _ in MainActor.assumeIsolated { delete(ids, undo: undo) } }
+        undo?.setActionName(ListSelection.title("Delete", list.count, "Conversation"))
+    }
+}
+
 struct ConversationList: View {
     @EnvironmentObject var conductor: Conductor
     @ObservedObject private var nav = Nav.shared
+    @Environment(\.undoManager) private var undo
     var project: String?
     var search: String
 
     var body: some View {
         let items = filtered
-        List(selection: $nav.conversation) {
+        List(selection: $nav.conversations) {
             if let c = conductor.current, matches(c) {
                 Section("Now") { ConversationRow(convo: c, live: true).tag(c.id) }
             }
@@ -425,7 +440,6 @@ struct ConversationList: View {
                 Section(day) {
                     ForEach(list) { c in
                         ConversationRow(convo: c).tag(c.id)
-                            .contextMenu { ConversationActions(convo: c) }
                     }
                 }
             }
@@ -441,15 +455,34 @@ struct ConversationList: View {
             }
         }
         .navigationTitle(project ?? "Conversations")
-        .navigationSubtitle(items.isEmpty ? "" : "\(items.count) conversation\(items.count == 1 ? "" : "s")")
-        .onDeleteCommand { if let id = nav.conversation { conductor.deleteHistory(ids: [id]) } }
+        .navigationSubtitle(subtitle(items.count))
+        // Right-click acts on the selection when the row is in it, else on that row (TASK-74).
+        .contextMenu(forSelectionType: String.self) { ids in ConversationMenu(ids: ids, undo: undo) }
+        .onDeleteCommand { ConversationCommands.delete(nav.conversations, undo: undo) }
+    }
+
+    private func subtitle(_ n: Int) -> String {
+        let picked = nav.conversations.count
+        if picked > 1 { return "\(picked) of \(n) selected" }
+        return n == 0 ? "" : ListSelection.count(n, "conversation")
     }
 
     private var filtered: [Conversation] {
         conductor.history.filter(matches)
     }
 
-    private func matches(_ c: Conversation) -> Bool {
+    private func matches(_ c: Conversation) -> Bool { Self.matches(c, project: project, search: search) }
+
+    /// The rows as shown, top to bottom: where the selection goes after a delete.
+    static func visibleOrder() -> [String] {
+        let nav = Nav.shared, conductor = Conductor.shared
+        let project: String? = { if case .project(let p) = nav.section { return p }; return nil }()
+        let items = conductor.history.filter { matches($0, project: project, search: nav.search) }
+        let live = conductor.current.map { [$0.id] } ?? []
+        return live + byDay(items.filter { $0.id != conductor.current?.id }).flatMap { $0.1.map(\.id) }
+    }
+
+    static func matches(_ c: Conversation, project: String?, search: String) -> Bool {
         if let project, c.folder.map(Conversation.folderKey) != Conversation.folderKey(project) { return false }
         if project == nil, c.kind == "voicemail" { return false } // the Voicemails list has those
         guard !search.isEmpty else { return true }
@@ -528,9 +561,34 @@ struct ConversationRow: View {
     }
 }
 
+/// The right-click menu of the conversations list: the one row's actions, or Delete for several.
+struct ConversationMenu: View {
+    @EnvironmentObject var conductor: Conductor
+    var ids: Set<String>
+    var undo: UndoManager?
+
+    var body: some View {
+        let list = conductor.history.filter { ids.contains($0.id) }
+        if list.count == 1 {
+            ConversationActions(convo: list[0], undo: undo)
+        } else if list.count > 1 {
+            Button("Copy \(list.count) Transcripts") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(list.map(\.transcriptText).joined(separator: "\n\n"), forType: .string)
+            }
+            Divider()
+            Button(ListSelection.title("Delete", list.count, "Conversation"), role: .destructive) {
+                ConversationCommands.delete(Set(list.map(\.id)), undo: undo)
+            }
+            .disabled(list.allSatisfy { $0.id == conductor.current?.id })
+        }
+    }
+}
+
 struct ConversationActions: View {
     @EnvironmentObject var conductor: Conductor
     var convo: Conversation
+    var undo: UndoManager?
 
     var body: some View {
         Button("Copy Transcript") {
@@ -544,7 +602,7 @@ struct ConversationActions: View {
             Button("Open Artifact") { NSWorkspace.shared.open(u) }
         }
         Divider()
-        Button("Delete", role: .destructive) { conductor.deleteHistory(ids: [convo.id]) }
+        Button("Delete", role: .destructive) { ConversationCommands.delete([convo.id], undo: undo) }
             .disabled(convo.id == conductor.current?.id)
     }
 }
@@ -599,12 +657,54 @@ struct ConversationDetail: View {
                     .help("Show Folder in Finder")
                 }
             }
-            ToolbarItem {
-                Button { conductor.deleteHistory(ids: [convo.id]) } label: { Label("Delete", systemImage: "trash") }
-                    .help("Delete Conversation")
-                    .disabled(convo.id == conductor.current?.id)
+        }
+    }
+}
+
+/// The detail column of Conversations: the one selected, a summary of several, or nothing.
+/// Its toolbar's Delete acts on the selection, whatever its size (TASK-74).
+struct ConversationPane: View {
+    @EnvironmentObject var conductor: Conductor
+    @ObservedObject private var nav = Nav.shared
+    @Environment(\.undoManager) private var undo
+
+    var body: some View {
+        let all = (conductor.current.map { [$0] } ?? []) + conductor.history.filter { $0.id != conductor.current?.id }
+        let picked = all.filter { nav.conversations.contains($0.id) }
+        Group {
+            if picked.count == 1 {
+                ConversationDetail(convo: picked[0])
+            } else if picked.count > 1 {
+                ContentUnavailableView {
+                    Label("\(picked.count) Conversations Selected", systemImage: "bubble.left.and.text.bubble.right")
+                } description: {
+                    Text(SelectionSummary.from(picked.map(\.source)))
+                }
+            } else {
+                ContentUnavailableView("No Conversation Selected", systemImage: "bubble.left.and.text.bubble.right")
             }
         }
+        .toolbar {
+            if !picked.isEmpty {
+                ToolbarItem {
+                    Button { ConversationCommands.delete(Set(picked.map(\.id)), undo: undo) } label: {
+                        Label(ListSelection.title("Delete", picked.count, "Conversation"), systemImage: "trash")
+                    }
+                    .help(picked.count == 1 ? "Delete Conversation" : "Delete \(picked.count) Conversations")
+                    .disabled(picked.allSatisfy { $0.id == conductor.current?.id })
+                }
+            }
+        }
+    }
+}
+
+/// "From orchard, ledger and 2 more" for a multi-selection.
+enum SelectionSummary {
+    static func from(_ sources: [String]) -> String {
+        var seen = Set<String>()
+        let names = sources.filter { seen.insert($0).inserted }
+        let shown = names.count > 3 ? Array(names.prefix(2)) + ["\(names.count - 2) more"] : names
+        return "From " + (ListFormatter.localizedString(byJoining: shown))
     }
 }
 
@@ -634,24 +734,69 @@ struct TurnView: View {
 
 // MARK: Voicemails
 
+/// What the Voicemails page does to one or several voicemails, with Undo (TASK-74).
+@MainActor
+enum VoicemailCommands {
+    /// Oldest first, then listens for an answer after each, as the menu bar's Play does.
+    static func play(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        Task { await Conductor.shared.playVoicemails(greeting: nil, summary: false, only: ids) }
+    }
+
+    static func setHeard(_ ids: Set<String>, _ heard: Bool, undo: UndoManager?) {
+        let old = DoNotDisturb.shared.setHeard(ids: ids, heard)
+        guard !old.isEmpty else { return }
+        undo?.registerUndo(withTarget: DoNotDisturb.shared) { dnd in
+            MainActor.assumeIsolated {
+                dnd.setHeard(old)
+                undo?.registerUndo(withTarget: dnd) { _ in MainActor.assumeIsolated { setHeard(ids, heard, undo: undo) } }
+            }
+        }
+        undo?.setActionName(heard ? "Mark as Heard" : "Mark as Unheard")
+    }
+
+    static func delete(_ ids: Set<String>, undo: UndoManager?) {
+        let order = VoicemailList.visibleOrder()
+        let gone = DoNotDisturb.shared.remove(ids: ids)
+        guard !gone.isEmpty else { return }
+        let removed = Set(gone.map(\.id))
+        Nav.shared.voicemails = ListSelection.afterRemoving(removed, from: Nav.shared.voicemails, in: order)
+        undo?.registerUndo(withTarget: DoNotDisturb.shared) { _ in MainActor.assumeIsolated { restore(gone, undo: undo) } }
+        undo?.setActionName(ListSelection.title("Delete", gone.count, "Voicemail"))
+    }
+
+    private static func restore(_ list: [Voicemail], undo: UndoManager?) {
+        DoNotDisturb.shared.restore(list)
+        let ids = Set(list.map(\.id))
+        Nav.shared.voicemails = ids
+        undo?.registerUndo(withTarget: DoNotDisturb.shared) { _ in MainActor.assumeIsolated { delete(ids, undo: undo) } }
+        undo?.setActionName(ListSelection.title("Delete", list.count, "Voicemail"))
+    }
+}
+
 struct VoicemailList: View {
     @EnvironmentObject var conductor: Conductor
     @ObservedObject private var nav = Nav.shared
     @ObservedObject private var dnd = DoNotDisturb.shared
+    @Environment(\.undoManager) private var undo
+    @State private var confirmDeleteHeard = false
     var search: String
 
     var body: some View {
-        let all = dnd.voicemails.filter(matches)
+        let all = dnd.voicemails.filter { Self.matches($0, search) }
         let unheard = all.filter { !$0.heard }.sorted { $0.at < $1.at }
         let heard = all.filter(\.heard).sorted { $0.at > $1.at }
-        List(selection: $nav.voicemail) {
+        let heardIDs = Set(dnd.voicemails.filter(\.heard).map(\.id))
+        List(selection: $nav.voicemails) {
             if !unheard.isEmpty {
-                Section("Unheard") { ForEach(unheard) { row($0) } }
+                Section("Unheard") { ForEach(unheard) { VoicemailRow(voicemail: $0).tag($0.id) } }
             }
             if !heard.isEmpty {
-                Section("Heard") { ForEach(heard) { row($0) } }
+                Section("Heard") { ForEach(heard) { VoicemailRow(voicemail: $0).tag($0.id) } }
             }
         }
+        // Right-click acts on the selection when the row is in it, else on that row.
+        .contextMenu(forSelectionType: String.self) { ids in VoicemailMenu(ids: ids, undo: undo) }
         .overlay {
             if all.isEmpty {
                 if search.isEmpty {
@@ -663,30 +808,50 @@ struct VoicemailList: View {
             }
         }
         .navigationTitle("Voicemails")
-        .navigationSubtitle(unheard.isEmpty ? "" : "\(unheard.count) unheard")
+        .navigationSubtitle(subtitle(unheard: unheard.count))
         .toolbar {
+            // Actions on every voicemail, not the selection: one menu, so the list's toolbar
+            // never shows the same buttons as the selection's next to it (TASK-74).
             ToolbarItem {
-                Button { Task { await conductor.playVoicemails(greeting: nil, summary: false) } } label: {
-                    Label("Play Unheard", systemImage: "play.fill")
+                Menu {
+                    Button("Play All Unheard") { Task { await conductor.playVoicemails(greeting: nil, summary: false) } }
+                        .disabled(dnd.unheard.isEmpty || conductor.busy)
+                    Button("Mark All as Heard") { VoicemailCommands.setHeard(Set(dnd.unheard.map(\.id)), true, undo: undo) }
+                        .disabled(dnd.unheard.isEmpty)
+                    Divider()
+                    Button("Delete All Heard\u{2026}", role: .destructive) { confirmDeleteHeard = true }
+                        .disabled(heardIDs.isEmpty)
+                } label: {
+                    Label("All Voicemails", systemImage: "ellipsis.circle")
                 }
-                .help("Play Unheard Voicemails")
-                .disabled(dnd.unheard.isEmpty || conductor.busy)
-            }
-            ToolbarItem {
-                Button { dnd.clearHeard() } label: { Label("Clear Heard", systemImage: "trash") }
-                    .help("Delete Heard Voicemails")
-                    .disabled(!dnd.voicemails.contains { $0.heard })
+                .help("Play, mark or delete all voicemails")
             }
         }
-        .onDeleteCommand { if let id = nav.voicemail { dnd.remove(ids: [id]) } }
+        .confirmationDialog("Delete \(ListSelection.count(heardIDs.count, "heard voicemail"))?", isPresented: $confirmDeleteHeard) {
+            Button("Delete", role: .destructive) { VoicemailCommands.delete(heardIDs, undo: undo) }
+        } message: {
+            Text("Edit \u{203A} Undo brings them back.")
+        }
+        .onDeleteCommand { VoicemailCommands.delete(nav.voicemails, undo: undo) }
     }
 
-    private func row(_ v: Voicemail) -> some View {
-        VoicemailRow(voicemail: v).tag(v.id)
-            .contextMenu { VoicemailActions(voicemail: v) }
+    private func subtitle(unheard: Int) -> String {
+        let picked = nav.voicemails.count
+        if picked > 1 { return "\(picked) selected" }
+        return unheard == 0 ? "" : "\(unheard) unheard"
     }
 
-    private func matches(_ v: Voicemail) -> Bool {
+    /// Unheard oldest first (the order they play in), then heard newest first: the list as shown.
+    static func order(_ list: [Voicemail]) -> [Voicemail] {
+        list.filter { !$0.heard }.sorted { $0.at < $1.at } + list.filter(\.heard).sorted { $0.at > $1.at }
+    }
+
+    static func visibleOrder() -> [String] {
+        let search = Nav.shared.search
+        return order(DoNotDisturb.shared.voicemails.filter { matches($0, search) }).map(\.id)
+    }
+
+    static func matches(_ v: Voicemail, _ search: String) -> Bool {
         guard !search.isEmpty else { return true }
         return v.text.localizedCaseInsensitiveContains(search) || v.source.localizedCaseInsensitiveContains(search)
             || (v.title ?? "").localizedCaseInsensitiveContains(search)
@@ -720,19 +885,75 @@ struct VoicemailRow: View {
     }
 }
 
-struct VoicemailActions: View {
+/// The right-click menu of the voicemails list: what it does says how many it acts on.
+struct VoicemailMenu: View {
     @EnvironmentObject var conductor: Conductor
     @ObservedObject private var dnd = DoNotDisturb.shared
-    var voicemail: Voicemail
+    var ids: Set<String>
+    var undo: UndoManager?
 
     var body: some View {
-        Button("Play") { Task { await conductor.playVoicemails(greeting: nil, summary: false, only: [voicemail.id]) } }
-            .disabled(conductor.busy)
-        Button(voicemail.heard ? "Mark as Unheard" : "Mark as Heard") {
-            var v = voicemail; v.heard.toggle(); dnd.update(v)
+        let list = dnd.voicemails.filter { ids.contains($0.id) }
+        if !list.isEmpty {
+            Button(ListSelection.title("Play", list.count, "Voicemail")) { VoicemailCommands.play(ids) }
+                .disabled(conductor.busy)
+            if let heard = ListSelection.markHeard(list.map(\.heard)) {
+                Button(heard ? "Mark as Heard" : "Mark as Unheard") { VoicemailCommands.setHeard(ids, heard, undo: undo) }
+            }
+            Divider()
+            Button(ListSelection.title("Delete", list.count, "Voicemail"), role: .destructive) { VoicemailCommands.delete(ids, undo: undo) }
         }
-        Divider()
-        Button("Delete", role: .destructive) { dnd.remove(ids: [voicemail.id]) }
+    }
+}
+
+/// The detail column of Voicemails: the one selected, a summary of several, or nothing.
+/// Its toolbar acts on the selection, one voicemail or several (TASK-74).
+struct VoicemailPane: View {
+    @EnvironmentObject var conductor: Conductor
+    @ObservedObject private var nav = Nav.shared
+    @ObservedObject private var dnd = DoNotDisturb.shared
+    @Environment(\.undoManager) private var undo
+
+    var body: some View {
+        let picked = VoicemailList.order(dnd.voicemails.filter { nav.voicemails.contains($0.id) })
+        let ids = Set(picked.map(\.id))
+        let n = picked.count
+        Group {
+            if n == 1 {
+                VoicemailDetail(voicemail: picked[0])
+            } else if n > 1 {
+                ContentUnavailableView {
+                    Label("\(n) Voicemails Selected", systemImage: "recordingtape")
+                } description: {
+                    let unheard = picked.filter { !$0.heard }.count
+                    Text((unheard > 0 ? "\(unheard) unheard. " : "") + SelectionSummary.from(picked.map(\.source)) + ".")
+                }
+            } else {
+                ContentUnavailableView("No Voicemail Selected", systemImage: "recordingtape")
+            }
+        }
+        .toolbar {
+            if n > 0 {
+                ToolbarItemGroup {
+                    Button { VoicemailCommands.play(ids) } label: {
+                        Label(ListSelection.title("Play", n, "Voicemail"), systemImage: "play")
+                    }
+                    .help(n == 1 ? "Play this voicemail, then listen for your answer" : "Play the \(n) selected voicemails, oldest first")
+                    .disabled(conductor.busy)
+                    if let heard = ListSelection.markHeard(picked.map(\.heard)) {
+                        Button { VoicemailCommands.setHeard(ids, heard, undo: undo) } label: {
+                            Label(heard ? "Mark as Heard" : "Mark as Unheard", systemImage: heard ? "envelope.open" : "envelope.badge")
+                        }
+                        .help(heard ? "Mark as Heard (\u{21E7}\u{2318}U)" : "Mark as Unheard (\u{21E7}\u{2318}U)")
+                        .keyboardShortcut("u", modifiers: [.command, .shift])
+                    }
+                    Button { VoicemailCommands.delete(ids, undo: undo) } label: {
+                        Label(ListSelection.title("Delete", n, "Voicemail"), systemImage: "trash")
+                    }
+                    .help(n == 1 ? "Delete Voicemail" : "Delete \(n) Voicemails")
+                }
+            }
+        }
     }
 }
 
@@ -787,25 +1008,6 @@ struct VoicemailDetail: View {
             .padding(24)
             .frame(maxWidth: 720, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .toolbar {
-            ToolbarItem {
-                Button { Task { await conductor.playVoicemails(greeting: nil, summary: false, only: [voicemail.id]) } } label: {
-                    Label("Play", systemImage: "play")
-                }
-                .help("Play this voicemail, then listen for your answer")
-                .disabled(conductor.busy)
-            }
-            ToolbarItem {
-                Button { var v = voicemail; v.heard.toggle(); dnd.update(v) } label: {
-                    Label(voicemail.heard ? "Mark as Unheard" : "Mark as Heard", systemImage: voicemail.heard ? "envelope.badge" : "envelope.open")
-                }
-                .help(voicemail.heard ? "Mark as Unheard" : "Mark as Heard")
-            }
-            ToolbarItem {
-                Button { dnd.remove(ids: [voicemail.id]) } label: { Label("Delete", systemImage: "trash") }
-                    .help("Delete Voicemail")
-            }
         }
         .onChange(of: voicemail.id) { _, _ in answer = ""; note = nil }
     }

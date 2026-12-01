@@ -8,7 +8,7 @@ import SwiftUI
 /// writes none of them (Prefs.readOnly). Agent instructions are only touched when
 /// NEEDS_YOU_CLAUDE_DIR points at a test folder.
 ///
-///   main [--section conversations|voicemails|chats|<project>] [--select first]
+///   main [--section conversations|voicemails|chats|<project>] [--select first|<count>]
 ///   settings [--pane general|wake|voice|microphones|models|doNotDisturb|agents|apps]
 ///   training
 ///
@@ -57,11 +57,13 @@ enum UIDemo {
                 case "chats": nav.section = .chats
                 case let p: nav.section = .project(p)
                 }
-                if value("--select") == "first" {
+                // "first", or a number: that many rows from the top (TASK-74).
+                if let pick = value("--select") {
+                    let n = Int(pick) ?? 1
                     if case .voicemails = nav.section {
-                        nav.voicemail = DoNotDisturb.shared.unheard.first?.id ?? DoNotDisturb.shared.voicemails.last?.id
+                        nav.voicemails = Set(VoicemailList.order(DoNotDisturb.shared.voicemails).prefix(n).map(\.id))
                     } else {
-                        nav.conversation = Conductor.shared.history.first { $0.kind != "voicemail" && $0.turns.count > 1 }?.id
+                        nav.conversations = Set(Conductor.shared.history.filter { $0.kind != "voicemail" && $0.turns.count > 1 }.prefix(n).map(\.id))
                     }
                 }
                 Nav.open("main")

@@ -130,13 +130,41 @@ final class DoNotDisturb: ObservableObject {
         saveMail()
     }
 
-    func remove(ids: Set<String>) {
+    /// Returns the ones it removed, for Undo (TASK-74).
+    @discardableResult
+    func remove(ids: Set<String>) -> [Voicemail] {
+        let gone = voicemails.filter { ids.contains($0.id) }
         voicemails.removeAll { ids.contains($0.id) }
         saveMail()
+        return gone
     }
 
     func clearHeard() {
         voicemails.removeAll { $0.heard }
+        saveMail()
+    }
+
+    /// Undo of a delete: puts them back in time order.
+    func restore(_ list: [Voicemail]) {
+        voicemails = ListSelection.restore(list, into: voicemails) { $0.at < $1.at }
+        saveMail()
+    }
+
+    /// Marks them heard or unheard at once; returns the ones it changed, as they were (for Undo).
+    @discardableResult
+    func setHeard(ids: Set<String>, _ heard: Bool) -> [Voicemail] {
+        var before: [Voicemail] = []
+        for i in voicemails.indices where ids.contains(voicemails[i].id) && voicemails[i].heard != heard {
+            before.append(voicemails[i])
+            voicemails[i].heard = heard
+        }
+        if !before.isEmpty { saveMail() }
+        return before
+    }
+
+    /// Puts back each one's heard flag as it was (Undo of setHeard).
+    func setHeard(_ old: [Voicemail]) {
+        for o in old { if let i = voicemails.firstIndex(where: { $0.id == o.id }) { voicemails[i].heard = o.heard } }
         saveMail()
     }
 

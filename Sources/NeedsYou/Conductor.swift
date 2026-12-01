@@ -1349,8 +1349,22 @@ final class Conductor: ObservableObject {
         }
     }
 
-    func deleteHistory(ids: Set<String>) {
+    /// Returns the ones it removed, for Undo (TASK-74). The live one stays.
+    @discardableResult
+    func deleteHistory(ids: Set<String>) -> [Conversation] {
+        let gone = history.filter { ids.contains($0.id) && $0.id != current?.id }
         history.removeAll { ids.contains($0.id) && $0.id != current?.id }
+        saveHistoryFile()
+        return gone
+    }
+
+    /// Undo of a delete: puts them back, newest first like the rest.
+    func restoreHistory(_ list: [Conversation]) {
+        history = ListSelection.restore(list, into: history) { $0.startedAt > $1.startedAt }
+        saveHistoryFile()
+    }
+
+    private func saveHistoryFile() {
         guard !Prefs.readOnly else { return }
         if let data = try? LineIO.encoder.encode(history) { try? data.write(to: historyURL, options: .atomic) }
     }
