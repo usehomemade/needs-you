@@ -30,7 +30,7 @@ enum Hook {
         r.chat = u
         r.cwd = u.cwd
         // A Stop hook that already continued once must not loop: the app empties the inbox, so the next Stop finds nothing.
-        let resp = Client.response(r, launch: false)
+        let resp = Client.response(r)
         let messages = resp?.messages ?? []
         log("\(event) pid \(agent.pid) session \(u.sessionID ?? "-") subagent \(u.subagent == true)\(u.notificationType.map { " type " + $0 } ?? "") keys [\(json.keys.sorted().joined(separator: ","))] app \(resp == nil ? "down" : "ok") handed \(messages.count)")
         guard let out = HookSetup.output(event: event, messages: messages, agent: u.agent),

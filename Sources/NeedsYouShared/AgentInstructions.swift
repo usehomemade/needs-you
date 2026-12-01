@@ -16,7 +16,7 @@ import Foundation
 /// by `removeLegacySection()`, which the app calls after they click Remove.
 public struct AgentInstructions {
     /// Bump when `defaultText` changes.
-    public static let version = 3
+    public static let version = 4
 
     public static let fileName = "needs-you.md"
     public static let defaultFileName = "needs-you.default.md"
@@ -40,6 +40,7 @@ public struct AgentInstructions {
 
         - When you need \(who) (a decision, approval, login or 2FA tap, anything blocking), run `needs-you ask "<one or two spoken sentences>" --title "<short title>" --context <file or text with the exact steps/commands>` (Bash timeout 600000). Never put secrets in the text or context.
         - It speaks on their Mac, listens, and prints JSON. Exit 0: their words are in `transcript`. Exit 2 with `status: "voicemail"`: they did not answer, or Do Not Disturb is on (then nothing was spoken). Your request is kept as a voicemail; they hear it when they are back and their answer arrives in your chat as a voice message. It asks once: carry on with other work and do not ask again.
+        - Exit 2 with `status: "not_running"`: \(who) quit Needs You. Carry on in chat and do not open the app; it is never started for you.
         - Follow-ups: answer them with `needs-you say "<reply>"` (it speaks, then listens and returns their next words). Keep looping while they talk; end with `needs-you done "<short closing>"`. `--no-listen` speaks without waiting.
         - Anything that needs an answer (a question, a choice, "now or later?") must listen: use `ask`, or `say` without `--no-listen` inside a conversation. `--no-listen` is only for news that needs no reply; never end a `--no-listen` line with a question.
         - `status: "interrupted"` means they said "Stop, Mac" or pressed their turn shortcut while you were talking: `spoken_until` is what they heard, `transcript` is what they said after. Take that into account and reply with `say`. If they pressed Escape instead, `transcript` is empty, `state` says so and the conversation is closed: do not repeat it.

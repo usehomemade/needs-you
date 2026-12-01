@@ -11,7 +11,9 @@ needs-you: ask the user something out loud and get their spoken answer back.
       return at once with status "voicemail" (exit 2) and nothing is spoken: go on
       with other work, do not ask again.
       --once: no voicemail (status "no_answer", exit 2 right away when unanswered).
-      Exit 0 answered, 2 no answer or voicemail, 1 error.
+      Exit 0 answered, 2 no answer, voicemail or not running, 1 error.
+      The app is never started: when it is closed, every command prints
+      status "not_running" and exits 2. Carry on in chat.
   needs-you say "<reply>" [--id <conversation_id>] [--no-listen]
       Continues the open conversation: speaks, listens again, prints JSON.
   needs-you done ["<last words>"] [--id <conversation_id>]
@@ -24,7 +26,7 @@ needs-you: ask the user something out loud and get their spoken answer back.
       Runs the Needs You MCP server on stdio (tools: status, ask, say, done, inbox).
       Add it to an agent once; then the agent's chat can be reached by voice.
 
-Output: {"status":"answered"|"interrupted"|"voicemail"|"no_answer"|"spoken"|"done",
+Output: {"status":"answered"|"interrupted"|"voicemail"|"no_answer"|"not_running"|"spoken"|"done",
          "conversation_id":..,"transcript":..,"turns":[..],"state":..}
 """
 
@@ -42,7 +44,7 @@ if verb == "hook" { Hook.run(args) }
 if verb == "chats" {
     var r = Request(command: .chats)
     r.cwd = FileManager.default.currentDirectoryPath
-    guard let line = Client.send(r, launch: false) else { fail("Needs You is not running") }
+    guard let line = Client.send(r) else { fail("Needs You is not running") }
     print(String(data: line, encoding: .utf8) ?? "")
     exit(0)
 }
@@ -106,7 +108,11 @@ if (command == .ask || command == .say), (request.text ?? "").trimmingCharacters
 request.cwd = FileManager.default.currentDirectoryPath
 request.env = Client.callerEnv()
 
-guard let line = Client.send(request) else { fail("Needs You app is not running and could not be started (open ~/Applications/Needs You.app)") }
+// The app is closed: the user quit it. Never start it (TASK-75); the agent carries on in chat.
+guard let line = Client.send(request) else {
+    print(#"{"status":"not_running","error":"Needs You is not running (the user quit it). Carry on in chat; do not open it."}"#)
+    exit(2)
+}
 
 guard let response = try? LineIO.decoder.decode(Response.self, from: line) else {
     fail("bad response from Needs You")

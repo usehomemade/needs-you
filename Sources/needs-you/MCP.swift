@@ -69,7 +69,7 @@ final class MCPServer {
         u.status = status
         r.chat = u
         r.cwd = cwd
-        _ = Client.send(r, launch: false)
+        _ = Client.send(r)
     }
 
     // MARK: JSON-RPC
@@ -174,7 +174,10 @@ final class MCPServer {
         r.cwd = cwd
         r.env = Client.callerEnv(env)
         r.chat = update("tool")
-        guard let line = Client.send(r) else { return ("Needs You is not running", true) }
+        // Never start the app (TASK-75): the user quit it, so the chat carries on in text.
+        guard let line = Client.send(r) else {
+            return (#"{"status":"not_running","error":"Needs You is not running (the user quit it). Carry on in chat; do not open it."}"#, false)
+        }
         let s = String(data: line, encoding: .utf8) ?? ""
         let status = (try? LineIO.decoder.decode(Response.self, from: line))?.status ?? "error"
         return (s, status == "error")

@@ -11,28 +11,17 @@ enum Client {
         }
     }
 
-    /// Sends one request and returns the raw response line. Starts the app when
-    /// `launch` is set and it is not running.
-    static func send(_ request: Request, launch: Bool = true) -> Data? {
-        var fd = UnixSocket.connect(Wire.socketPath)
-        if fd == nil && launch {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            p.arguments = ["-g", "-b", Wire.bundleID]
-            try? p.run()
-            p.waitUntilExit()
-            for _ in 0..<50 {
-                usleep(200_000)
-                if let c = UnixSocket.connect(Wire.socketPath) { fd = c; break }
-            }
-        }
-        guard let sock = fd else { return nil }
+    /// Sends one request and returns the raw response line, or nil when the app is
+    /// not running. It never starts the app: when the user quits Needs You, it stays
+    /// quit (TASK-75).
+    static func send(_ request: Request) -> Data? {
+        guard let sock = UnixSocket.connect(Wire.socketPath) else { return nil }
         defer { close(sock) }
         guard let body = try? LineIO.encoder.encode(request), LineIO.writeLine(fd: sock, body) else { return nil }
         return LineIO.readLine(fd: sock)
     }
 
-    static func response(_ request: Request, launch: Bool = true) -> Response? {
-        send(request, launch: launch).flatMap { try? LineIO.decoder.decode(Response.self, from: $0) }
+    static func response(_ request: Request) -> Response? {
+        send(request).flatMap { try? LineIO.decoder.decode(Response.self, from: $0) }
     }
 }
