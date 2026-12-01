@@ -1,0 +1,21 @@
+{
+  "name": "needs-you",
+  "tracker": {
+    "type": "backlog",
+    "dir": "backlog"
+  },
+  "ticketPattern": "TASK-\\d+",
+  "releaseFlow": "main-only",
+  "branches": {
+    "production": "main"
+  },
+  "envs": {
+    "production": {
+      "url": "https://needsyou.homemade.dev",
+      "coolifyApps": [
+        "mzpjx9pduuojzt8x7f45emhi"
+      ],
+      "ciBranch": "main"
+    }
+  }
+}
