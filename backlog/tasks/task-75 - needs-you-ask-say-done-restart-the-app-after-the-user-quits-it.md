@@ -1,10 +1,10 @@
 ---
 id: TASK-75
 title: needs-you ask/say/done restart the app after the user quits it
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-01T23:07:34Z'
-updated_date: '2026-12-01T23:07:45Z'
+updated_date: '2026-12-02T08:46:01Z'
 labels: []
 dependencies: []
 ordinal: 75000
@@ -25,9 +25,15 @@ The needs-you CLI (ask, say, done, status and the test commands) and the MCP ser
 - Any setting to opt back into auto-start.
 
 ## Checklist
-- [ ] Client.send defaults to launch: false; the open-the-app path is gone
-- [ ] CLI and MCP answer not_running
-- [ ] AgentInstructions text + version bump
-- [ ] swift test passes; checked with the app quit
-- [ ] Released and verified
+- [x] Client.send defaults to launch: false; the open-the-app path is gone
+- [x] CLI and MCP answer not_running
+- [x] AgentInstructions text + version bump
+- [x] swift test passes; checked with the app quit
+- [x] Released and verified
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Released in v1.7.1 (34fb5b3). On 2 Dec the Mac still ran 1.7.0 (Sparkle had not updated it), so the old CLI kept opening the app. Installed main (same code as 1.7.1) with scripts/install.sh, quit the app, then ran `needs-you ask "test"`: printed not_running, exit 2, app stayed closed. ~/.claude/needs-you.md now has the not_running line. MCP server processes started before the install still run the old code until their chat reconnects the MCP server.
+<!-- SECTION:NOTES:END -->
