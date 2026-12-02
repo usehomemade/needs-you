@@ -17,5 +17,22 @@
       ],
       "ciBranch": "main"
     }
+  },
+  "verify": {
+    "base": "origin/main",
+    "rules": [
+      {
+        "name": "everything",
+        "paths": [
+          "**"
+        ],
+        "run": [
+          "swift test"
+        ]
+      }
+    ],
+    "full": [
+      "swift test"
+    ]
   }
 }
